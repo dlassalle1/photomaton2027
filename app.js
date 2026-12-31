@@ -460,8 +460,16 @@
       //     plancher, et on ne pré-remplit plus en noir. Si drawImage échoue,
       //     le canvas reste TRANSPARENT — donc visible dans le diagnostic, au
       //     lieu d'être noyé dans un faux noir rassurant.
+      // ★ Le canvas prend le RATIO DU CADRE, pas celui de la source.
+      //   Pourquoi : le cadre fait 1220x813 (ratio 1.50), la caméra 16:9 (1.78).
+      //   Si le canvas est en 16:9 et le cadre en 1.50, le cadre ne remplit pas
+      //   et il reste des bandes. On aligne le canvas sur le cadre, et on rogne
+      //   la photo au centre (drawCover fait déjà ça).
+      const ratioCible = overlay.naturalWidth && overlay.naturalHeight
+        ? overlay.naturalWidth / overlay.naturalHeight
+        : RATIO;
       const W = Math.round(sw);
-      const H = Math.round(sh);
+      const H = Math.round(W / ratioCible);
 
       const canvas = document.createElement('canvas');
       canvas.width = W;
