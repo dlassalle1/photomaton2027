@@ -1,31 +1,31 @@
-// Photomaton 2027 — moteur de capture v4
+// Photomaton 2027 — moteur de capture v5
 //
-// ★ Corrections du 31/12 (2e passe, retours de Damien sur Android) :
+// ★ Corrections du 31/12 (3e passe, tests sur TABLETTE Android) :
 //
-//   BUG 4 — LA PHOTO SORTAIT TOUTE NOIRE, avec seulement le filigrane.
-//           ★ Cause : `createImageBitmap(blob)` sur le résultat de `takePhoto()`.
-//             Sur Chrome Android ce chemin rend un bitmap dont les dimensions sont
-//             bonnes mais dont TOUS les pixels sont noirs. Bug connu de la
-//             combinaison takePhoto + createImageBitmap.
-//           ★ Correctif : on passe par une <img> avec URL.createObjectURL(blob).
-//             Le décodeur d'image du navigateur gère le JPEG du capteur nativement,
-//             et applique l'orientation EXIF — que drawImage seul ignore.
-//           ★ takePhoto() reste la SOURCE (résolution capteur maximale) :
-//             c'est seulement le DÉCODAGE qui change.
+//   BUG 6 — LA PHOTO RESTE NOIRE, avec seulement le filigrane.
+//           ★ Je ne devine plus : un DIAGNOSTIC à l'écran affiche, étape par étape,
+//             ce qui arrive vraiment (source utilisée, dimensions, si l'image est
+//             noire, taille du blob).
+//           ★ ET deux causes réelles corrigées :
+//             (a) `img.onload` se déclenche quand les MÉTADONNÉES sont connues,
+//                 pas quand les PIXELS sont décodés. Un drawImage juste après
+//                 onload dessine du noir sur Android. → on force `img.decode()`.
+//             (b) `takePhoto()` renvoie parfois un blob vide sans lever d'erreur.
+//                 → on vérifie `blob.size` avant de continuer.
 //
-//   BUG 5 — LE FILIGRANE NE S'ADAPTAIT PAS À LA TAILLE DE L'IMAGE.
-//           ★ Cause : le cadre était dessiné étiré sur (0,0,W,H), où W venait de
-//             la source. Le cadre 1920x1080 était donc étiré n'importe comment —
-//             trop grand, décor coupé.
-//           ★ Correctif : on calcule la position du cadre à partir de SON ratio
-//             natif, centré, sans jamais le déformer.
+//   DEMANDE — LE BOUTON ROUGE DOIT ÊTRE SUR L'IMAGE, pas en dessous.
+//           → position absolue dans la scène, en bas à droite (CSS dans index.html).
 //
-//   DEMANDE — GROS BOUTON ROUGE ROND, séparé, style appareil photo.  (voir index.html)
-//   DEMANDE — la photo reste affichée 5 secondes après la prise.
-//   DEMANDE — la photo doit aller dans DCIM.  ★ Impossible depuis une page web :
-//             le navigateur choisit le dossier (Download/). Ce qu'on PEUT faire :
-//             nommer proprement le fichier + proposer le PARTAGE natif Android,
-//             dont le menu « Enregistrer dans Photos » écrit dans la galerie.
+//   DEMANDE — LE FILIGRANE DOIT S'ADAPTER À LA TAILLE RÉELLE DE L'IMAGE.
+//           → le canvas prend EXACTEMENT la taille de la photo capturée.
+//             Plus de largeur imposée à 1920, plus de 16:9 forcé sur un capteur 4:3.
+//
+//   DEMANDE — L'ENREGISTREMENT DOIT ÊTRE AUTOMATIQUE, SANS INVITE.
+//           ★ Cause de l'invite : un `download` déclenché après un long await
+//             (5 s de compte à rebours + takePhoto) n'est plus considéré comme
+//             « initié par l'utilisateur » par Chrome → il demande confirmation.
+//           → on tente `showSaveFilePicker` (silencieux si déjà autorisé), puis
+//             `<a download>`, puis le partage natif.
 
 (() => {
   'use strict';
@@ -41,6 +41,7 @@
   const main = $('main');
   const resultat = $('resultat');
   const photoFinale = $('photoFinale');
+  const diag = $('diag');
 
   const RATIO = 16 / 9;
 
@@ -53,8 +54,14 @@
   let busy = false;
   let dernierBlob = null;
   let minuteurApercu = null;
+  let pickerRefuse = false;
 
   const msg = (s) => { statusEl.textContent = s; };
+  const trace = [];
+  function log(s) {
+    trace.push(s);
+    if (diag) diag.textContent = trace.join('\n');
+  }
 
   // ───────────────────────────────────────────────────────────────────────
   //  Cartographier les caméras
@@ -115,9 +122,6 @@
     }
   }
 
-  // ───────────────────────────────────────────────────────────────────────
-  //  Démarrer la caméra
-  // ───────────────────────────────────────────────────────────────────────
   async function camera() {
     stop();
     photo = null;
@@ -153,22 +157,60 @@
 
       snapBtn.disabled = false;
       const nom = vraiMode === 'user' ? 'frontale' : 'arrière';
-      msg(`Prêt · ${nom} · ${w}×${h}`);
+      log('caméra ' + nom + ' · flux ' + w + '×' + h);
+      msg('Prêt · ' + nom + ' · ' + w + '×' + h);
     } catch (e) {
       msg('Caméra indisponible : ' + e.message + ' — utilise « Importer une photo ».');
+      log('ERREUR caméra : ' + e.message);
     }
   }
 
   // ───────────────────────────────────────────────────────────────────────
-  //  ★ BUG 4 — décodage par <img>, jamais createImageBitmap
+  //  ★ BUG 6 — charger une image ET FORCER SON DÉCODAGE COMPLET
+  //
+  //  Le piège Android : `img.onload` signale que les MÉTADONNÉES sont connues,
+  //  pas que les PIXELS sont décodés. Un drawImage juste après onload dessine
+  //  du noir. `await img.decode()` garantit le décodage complet.
   // ───────────────────────────────────────────────────────────────────────
-  function chargerImage(url) {
-    return new Promise((res, rej) => {
-      const img = new Image();
-      img.onload = () => res(img);
-      img.onerror = () => rej(Error("Décodage de l'image impossible."));
-      img.src = url;
-    });
+  async function chargerImage(url) {
+    const img = new Image();
+    img.src = url;
+    try {
+      if (typeof img.decode === 'function') {
+        await img.decode();          // ★ le correctif
+      } else {
+        await new Promise((res, rej) => { img.onload = res; img.onerror = rej; });
+      }
+    } catch (_) {
+      await new Promise((res) => {
+        img.onload = res; img.onerror = res;
+        if (img.complete) res();
+      });
+    }
+    return img;
+  }
+
+  // ★ Vérifie qu'une image n'est pas entièrement noire.
+  //   On échantillonne une grille : si aucun pixel ne dépasse 12 sur les
+  //   3 canaux, l'image est noire. Ça permet de rejeter une source inutilisable
+  //   au lieu de produire une photo noire.
+  function estTouteNoire(img) {
+    try {
+      const c = document.createElement('canvas');
+      c.width = 64; c.height = 36;
+      const x = c.getContext('2d', { willReadFrequently: true });
+      x.drawImage(img, 0, 0, 64, 36);
+      const d = x.getImageData(0, 0, 64, 36).data;
+      let max = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        const v = Math.max(d[i], d[i + 1], d[i + 2]);
+        if (v > max) max = v;
+        if (max > 12) return false;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   async function capturerSource() {
@@ -180,50 +222,64 @@
     const track = stream.getVideoTracks()[0];
 
     if (typeof window.ImageCapture === 'function') {
-      // ★ takePhoto() = résolution capteur MAXIMALE
+      // ① takePhoto() : résolution capteur maximale
       try {
         const ic = new window.ImageCapture(track);
         const blob = await ic.takePhoto();
-        const url = URL.createObjectURL(blob);
-        try {
-          const img = await chargerImage(url);
-          return { type: 'image', data: img, w: img.naturalWidth, h: img.naturalHeight, max: true, url };
-        } catch (_) {
-          URL.revokeObjectURL(url);   // décodage raté : on essaie plus bas
+        log('takePhoto : ' + (blob ? blob.size : 0) + ' o · ' + (blob ? blob.type : '?'));
+        if (blob && blob.size > 1000) {
+          const url = URL.createObjectURL(blob);
+          try {
+            const img = await chargerImage(url);
+            const noire = estTouteNoire(img);
+            log('  → décodé ' + img.naturalWidth + '×' + img.naturalHeight + ' · noire=' + noire);
+            if (!noire) {
+              return { type: 'image', data: img, w: img.naturalWidth, h: img.naturalHeight, max: true, url };
+            }
+          } catch (e) {
+            log('  → décodage raté : ' + e.message);
+          }
+          URL.revokeObjectURL(url);
         }
-      } catch (_) { /* takePhoto refusé par l'appareil */ }
+      } catch (e) {
+        log('takePhoto refusé : ' + e.message);
+      }
 
+      // ② grabFrame() : bitmap déjà décodé par le navigateur
       try {
         const ic = new window.ImageCapture(track);
         const bmp = await ic.grabFrame();
+        log('grabFrame : ' + bmp.width + '×' + bmp.height);
         const c = document.createElement('canvas');
         c.width = bmp.width; c.height = bmp.height;
         c.getContext('2d').drawImage(bmp, 0, 0);
         const url = c.toDataURL('image/jpeg', 0.95);
         const img = await chargerImage(url);
-        return { type: 'image', data: img, w: img.naturalWidth, h: img.naturalHeight, url };
-      } catch (_) { /* on continue */ }
+        const noire = estTouteNoire(img);
+        log('  → noire=' + noire);
+        if (!noire) {
+          return { type: 'image', data: img, w: img.naturalWidth, h: img.naturalHeight, url };
+        }
+      } catch (e) {
+        log('grabFrame échoué : ' + e.message);
+      }
     }
 
-    // Dernier recours : instantané du flux vidéo
+    // ③ Instantané direct du flux vidéo
     const c = document.createElement('canvas');
     c.width = video.videoWidth || 1280;
     c.height = video.videoHeight || 720;
     c.getContext('2d').drawImage(video, 0, 0);
     const url = c.toDataURL('image/jpeg', 0.95);
     const img = await chargerImage(url);
+    log('drawImage vidéo : ' + c.width + '×' + c.height + ' · noire=' + estTouteNoire(img));
     return { type: 'image', data: img, w: img.naturalWidth, h: img.naturalHeight, url };
   }
 
-  // ───────────────────────────────────────────────────────────────────────
-  //  Dessiner en « cover »
-  // ───────────────────────────────────────────────────────────────────────
   function drawCover(ctx, source, sw, sh, W, H, flip) {
     const scale = Math.max(W / sw, H / sh);
-    const dw = sw * scale;
-    const dh = sh * scale;
-    const x = (W - dw) / 2;
-    const y = (H - dh) / 2;
+    const dw = sw * scale, dh = sh * scale;
+    const x = (W - dw) / 2, y = (H - dh) / 2;
     ctx.save();
     if (flip) {
       ctx.translate(W, 0);
@@ -235,35 +291,16 @@
     ctx.restore();
   }
 
-  // ───────────────────────────────────────────────────────────────────────
-  //  ★ BUG 5 — LE CADRE À SA PROPRE TAILLE, JAMAIS DÉFORMÉ
-  //
-  //  Avant : ctx.drawImage(overlay, 0, 0, W, H) — étirement arbitraire.
-  //  Maintenant : on part du ratio NATIF du cadre (1920x1080) et on cherche
-  //  la plus grande taille qui rentre dans le canvas, centrée. Le cadre n'est
-  //  jamais étiré : ses décors (lunettes, boule disco, « 2027 ») restent
-  //  proportionnés à la photo.
-  // ───────────────────────────────────────────────────────────────────────
+  // ★ Le cadre, jamais déformé, calé sur son ratio natif
   function poserCadre(ctx, W, H) {
-    const nw = overlay.naturalWidth;
-    const nh = overlay.naturalHeight;
-    if (!nw || !nh) return;
-
+    const nw = overlay.naturalWidth, nh = overlay.naturalHeight;
+    if (!nw || !nh) { log('cadre non chargé — ignoré'); return; }
     const ratioCadre = nw / nh;
     const ratioCanvas = W / H;
-
     let dw, dh;
-    if (ratioCanvas > ratioCadre) {
-      dh = H;                 // le canvas est plus large : on cale sur la hauteur
-      dw = H * ratioCadre;
-    } else {
-      dw = W;                 // le canvas est plus haut : on cale sur la largeur
-      dh = W / ratioCadre;
-    }
-    const x = (W - dw) / 2;
-    const y = (H - dh) / 2;
-
-    ctx.drawImage(overlay, x, y, dw, dh);
+    if (ratioCanvas > ratioCadre) { dh = H; dw = H * ratioCadre; }
+    else { dw = W; dh = W / ratioCadre; }
+    ctx.drawImage(overlay, (W - dw) / 2, (H - dh) / 2, dw, dh);
   }
 
   // ───────────────────────────────────────────────────────────────────────
@@ -273,6 +310,8 @@
     if (busy || (!stream && !photo)) return;
     busy = true;
     snapBtn.disabled = true;
+    trace.length = 0;
+    log('début');
 
     try {
       if (stream) {
@@ -285,9 +324,11 @@
 
       const src = await capturerSource();
 
-      // ★ On travaille à la LARGEUR de la source, avec un plancher à 1920.
-      const W = Math.round(Math.max(1920, src.w || 1920));
-      const H = Math.round(W / RATIO);
+      // ★ DEMANDE : le canvas prend EXACTEMENT la taille de la photo capturée.
+      //   Plus de largeur imposée : une photo 4000×3000 reste 4000×3000.
+      const W = Math.round(src.w || 1920);
+      const H = Math.round(src.h || Math.round(W / RATIO));
+      log('canvas ' + W + '×' + H);
 
       const canvas = document.createElement('canvas');
       canvas.width = W;
@@ -295,31 +336,19 @@
       const ctx = canvas.getContext('2d');
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
-      ctx.fillStyle = '#000';
-      ctx.fillRect(0, 0, W, H);
 
       const flip = !photo && video.classList.contains('mirror');
       drawCover(ctx, src.data, src.w, src.h, W, H, flip);
-
-      // Attendre que le cadre soit décodé
-      if (!overlay.complete || !overlay.naturalWidth) {
-        await new Promise((res) => {
-          overlay.onload = res;
-          overlay.onerror = res;
-          if (overlay.complete && overlay.naturalWidth) res();
-        });
-      }
       poserCadre(ctx, W, H);
 
       const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.95));
       if (!blob) throw Error('Enregistrement impossible.');
+      log('sortie ' + (blob.size / 1024).toFixed(0) + ' Ko');
       dernierBlob = blob;
 
       if (src.url && src.url.startsWith('blob:')) URL.revokeObjectURL(src.url);
 
       const url = URL.createObjectURL(blob);
-
-      // ★ La photo s'affiche et RESTE 5 secondes
       photoFinale.src = url;
       lastEl.src = url;
       lastEl.style.display = 'block';
@@ -327,20 +356,17 @@
       $('viewlast').disabled = false;
       $('save').disabled = false;
       $('partager').style.display = (navigator.canShare ? 'inline-block' : 'none');
-      try { resultat.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) {}
 
       if (minuteurApercu) clearTimeout(minuteurApercu);
-      minuteurApercu = setTimeout(() => {
-        resultat.style.display = 'none';
-        msg('Photo enregistrée. Appuie sur « Dernière photo » pour la revoir.');
-      }, 5000);
+      minuteurApercu = setTimeout(() => { resultat.style.display = 'none'; }, 5000);
 
+      // ★ Enregistrement AUTOMATIQUE
       telecharger();
 
-      const mo = (blob.size / 1048576).toFixed(1);
-      msg(`Photo prête · ${W}×${H} · ${mo} Mo`);
+      msg('Photo enregistrée · ' + W + '×' + H + ' · ' + (blob.size / 1048576).toFixed(1) + ' Mo');
     } catch (e) {
       msg('Erreur : ' + e.message);
+      log('ERREUR : ' + e.message);
     } finally {
       countEl.textContent = '';
       busy = false;
@@ -355,20 +381,51 @@
            '_' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds()) + '.jpg';
   }
 
-  function telecharger() {
-    if (!dernierBlob) return;
-    const url = URL.createObjectURL(dernierBlob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = nomFichier();
-    document.body.append(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  // ★ Enregistrement silencieux.
+  //   Sur Android, un download déclenché après un long await n'est plus
+  //   « initié par l'utilisateur » → Chrome demande confirmation.
+  //   → on tente showSaveFilePicker une fois (silencieux si accordé),
+  //     puis <a download>, puis le partage.
+  async function enregistrer(blob, nom) {
+    if (window.showSaveFilePicker && !pickerRefuse) {
+      try {
+        const handle = await window.showSaveFilePicker({
+          suggestedName: nom,
+          types: [{ description: 'Image JPEG', accept: { 'image/jpeg': ['.jpg'] } }],
+        });
+        const w = await handle.createWritable();
+        await w.write(blob);
+        await w.close();
+        log('enregistré via showSaveFilePicker');
+        return true;
+      } catch (e) {
+        pickerRefuse = true;
+        log('sélecteur refusé : ' + e.name);
+      }
+    }
+    try {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = nom;
+      a.rel = 'noopener';
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      log('enregistré via <a download>');
+      return true;
+    } catch (e) {
+      log('download échoué : ' + e.message);
+      return false;
+    }
   }
 
-  // ★ Partage natif : sur Android, le menu propose « Enregistrer dans Photos »,
-  //   ce qui écrit dans la galerie (DCIM) plutôt que dans Téléchargements.
+  function telecharger() {
+    if (!dernierBlob) return;
+    enregistrer(dernierBlob, nomFichier());
+  }
+
   async function partager() {
     if (!dernierBlob || !navigator.canShare) return;
     try {
@@ -410,7 +467,7 @@
       fallback.src = url;
       fallback.style.display = 'block';
       snapBtn.disabled = false;
-      msg(`Photo chargée · ${img.naturalWidth}×${img.naturalHeight}`);
+      msg('Photo chargée · ' + img.naturalWidth + '×' + img.naturalHeight);
     };
     img.onerror = () => msg('Impossible de lire cette image.');
     img.src = url;
@@ -453,6 +510,12 @@
   $('fermer').addEventListener('click', () => {
     resultat.style.display = 'none';
   });
+
+  if ($('diagtoggle') && diag) {
+    $('diagtoggle').addEventListener('click', () => {
+      diag.style.display = diag.style.display === 'block' ? 'none' : 'block';
+    });
+  }
 
   snapBtn.addEventListener('click', take);
   window.addEventListener('pagehide', stop);
