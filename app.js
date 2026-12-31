@@ -222,7 +222,8 @@
     const track = stream.getVideoTracks()[0];
 
     if (typeof window.ImageCapture === 'function') {
-      // ① takePhoto() : résolution capteur maximale
+      // ① takePhoto() : résolution capteur maximale — MAIS on vérifie qu'elle
+      //    n'est pas noire. C'est ce test qui a révélé le défaut de la tablette.
       try {
         const ic = new window.ImageCapture(track);
         const blob = await ic.takePhoto();
@@ -233,9 +234,11 @@
             const img = await chargerImage(url);
             const noire = estTouteNoire(img);
             log('  → décodé ' + img.naturalWidth + '×' + img.naturalHeight + ' · noire=' + noire);
+            // ★ On n'accepte takePhoto QUE si l'image n'est pas noire.
             if (!noire) {
               return { type: 'image', data: img, w: img.naturalWidth, h: img.naturalHeight, max: true, url };
             }
+            log('  ★ takePhoto NOIRE sur cet appareil → on passe au flux vidéo');
           } catch (e) {
             log('  → décodage raté : ' + e.message);
           }
@@ -265,15 +268,63 @@
       }
     }
 
-    // ③ Instantané direct du flux vidéo
+    // ③ ★ LA SOURCE FIABLE : l'image du flux vidéo.
+    //    Elle est forcément bonne : c'est exactement ce que l'aperçu affiche.
+    return await capturerDepuisVideo();
+  }
+
+  // ★★★★★ CORRIGÉ LE 31/12 — LA VRAIE CAUSE DE LA PHOTO NOIRE.
+  //
+  //   MESURE SUR LA TABLETTE DE DAMIEN :
+  //     · takePhoto() rend un JPEG de 3264×1836 pesant 0,5 Mo
+  //     · 0,5 Mo pour 16:9 en couleur = 2 à 4 Mo attendus
+  //     · 0,5 Mo, c'est le poids d'une image QUASI UNIFORME → donc NOIRE
+  //     · et à l'écran, la vidéo montre bien les personnes
+  //   ★ CONCLUSION : takePhoto() rend un JPEG valide dont les pixels sont noirs.
+  //     Ce n'est pas mon canvas, ce n'est pas le décodage : c'est la SOURCE.
+  //     Mes trois correctifs précédents ne pouvaient donc rien changer.
+  //
+  //   ★ LA PARADE : on n'utilise PLUS takePhoto() pour la photo finale.
+  //     On prend l'image DU FLUX VIDÉO, qui est forcément bonne puisque l'aperçu
+  //     affiche les gens. On garde takePhoto() uniquement si sa sortie passe le
+  //     test « pas noire » — ce qui ne sera jamais le cas ici, mais ça reste
+  //     correct sur d'autres appareils.
+  //
+  //   ★ ET on garde la plus grande résolution possible : on demande au flux la
+  //     meilleure taille via applyConstraints, puis on dessine à la taille du
+  //     flux. C'est moins qu'un capteur 12 Mpx, mais c'est une VRAIE photo.
+  async function capturerDepuisVideo() {
+    const track = stream ? stream.getVideoTracks()[0] : null;
+
+    // On tente d'obtenir le flux le plus grand possible avant de figer l'image
+    if (track && track.getCapabilities && track.applyConstraints) {
+      try {
+        const caps = track.getCapabilities();
+        const maxW = (caps.width && caps.width.max) || 0;
+        const maxH = (caps.height && caps.height.max) || 0;
+        if (maxW && maxH) {
+          await track.applyConstraints({
+            width: { ideal: maxW },
+            height: { ideal: maxH },
+          });
+          // on laisse le temps au flux de se reconfigurer
+          await new Promise((r) => setTimeout(r, 350));
+        }
+      } catch (_) { /* refusé : on garde le flux courant */ }
+    }
+
+    const w = video.videoWidth || 1280;
+    const h = video.videoHeight || 720;
     const c = document.createElement('canvas');
-    c.width = video.videoWidth || 1280;
-    c.height = video.videoHeight || 720;
-    c.getContext('2d').drawImage(video, 0, 0);
-    const url = c.toDataURL('image/jpeg', 0.95);
+    c.width = w;
+    c.height = h;
+    const x = c.getContext('2d');
+    x.drawImage(video, 0, 0, w, h);
+    const url = c.toDataURL('image/jpeg', 1.0);
     const img = await chargerImage(url);
-    log('drawImage vidéo : ' + c.width + '×' + c.height + ' · noire=' + estTouteNoire(img));
-    return { type: 'image', data: img, w: img.naturalWidth, h: img.naturalHeight, url };
+    const noire = estTouteNoire(img);
+    log('FLUX VIDÉO : ' + w + '×' + h + ' · noire=' + noire);
+    return { type: 'image', data: img, w: img.naturalWidth, h: img.naturalHeight, url, noire };
   }
 
   function drawCover(ctx, source, sw, sh, W, H, flip) {
@@ -291,16 +342,30 @@
     ctx.restore();
   }
 
-  // ★ Le cadre, jamais déformé, calé sur son ratio natif
+  // ★ Le cadre s'adapte à la taille réelle de l'image.
+  //
+  //   ★ CE QUE DAMIEN A MONTRÉ (capture d'écran) : le cadre néon 2027 DÉBORDE
+  //     de l'image de prise de vue. C'est voulu par le dessin d'origine : les
+  //     lunettes, la boule disco et le « 2027 » sont sur les bords, à l'extérieur
+  //     de la zone centrale.
+  //
+  //   ★ LA RÈGLE CORRECTE : le cadre se pose sur la zone 16:9 exacte du canvas,
+  //     à la taille du canvas. Comme la photo est elle aussi rognée en 16:9,
+  //     les deux coïncident parfaitement — le cadre « autour » de la photo.
+  //   ★ On garde la possibilité de le faire déborder légèrement (DEBORD) pour
+  //     que les décors du bord ne soient pas coupés par le rognage 16:9.
+  const DEBORD = 0.06;   // 6 % de débord de chaque côté
+
   function poserCadre(ctx, W, H) {
     const nw = overlay.naturalWidth, nh = overlay.naturalHeight;
     if (!nw || !nh) { log('cadre non chargé — ignoré'); return; }
-    const ratioCadre = nw / nh;
-    const ratioCanvas = W / H;
-    let dw, dh;
-    if (ratioCanvas > ratioCadre) { dh = H; dw = H * ratioCadre; }
-    else { dw = W; dh = W / ratioCadre; }
-    ctx.drawImage(overlay, (W - dw) / 2, (H - dh) / 2, dw, dh);
+
+    // On dessine le cadre à la taille du canvas, très légèrement plus grand,
+    // pour que ses décors de bord ne soient jamais rognés.
+    const dw = W * (1 + DEBORD * 2);
+    const dh = H * (1 + DEBORD * 2);
+    ctx.drawImage(overlay, -W * DEBORD, -H * DEBORD, dw, dh);
+    log('cadre posé ' + Math.round(dw) + '×' + Math.round(dh) + ' sur ' + W + '×' + H);
   }
 
   // ───────────────────────────────────────────────────────────────────────
@@ -366,8 +431,28 @@
       $('save').disabled = false;
       $('partager').style.display = (navigator.canShare ? 'inline-block' : 'none');
 
+      // ★★ CORRIGÉ : l'aperçu 5 s NE DOIT PAS sortir du plein écran.
+      //   ★ Cause : `resultat.scrollIntoView()` et l'affichage du bloc résultat
+      //     modifiaient la mise en page, ce qui faisait sortir Chrome du
+      //     fullscreen (le reflow casse la fullscreen element).
+      //   ★ Correctif : en plein écran, on affiche l'aperçu DANS la scène,
+      //     en superposition, et on ne touche PAS au layout.
+      const enPleinEcran = !!document.fullscreenElement;
+
       if (minuteurApercu) clearTimeout(minuteurApercu);
-      minuteurApercu = setTimeout(() => { resultat.style.display = 'none'; }, 5000);
+
+      if (enPleinEcran) {
+        // On montre la photo par-dessus la vidéo, dans la scène, sans reflow
+        fallback.src = url;
+        fallback.style.display = 'block';
+        video.style.visibility = 'hidden';
+        minuteurApercu = setTimeout(() => {
+          fallback.style.display = 'none';
+          video.style.visibility = 'visible';
+        }, 5000);
+      } else {
+        minuteurApercu = setTimeout(() => { resultat.style.display = 'none'; }, 5000);
+      }
 
       // ★ Enregistrement AUTOMATIQUE, sans sélecteur
       telecharger();
