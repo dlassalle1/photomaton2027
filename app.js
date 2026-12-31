@@ -442,9 +442,26 @@
 
       if (!sw || !sh) throw Error('La caméra ne fournit aucune image (' + sw + '×' + sh + ').');
 
-      // ★ 16:9, à la résolution de la source (plancher 1920)
-      const W = Math.round(Math.max(1920, sw));
-      const H = Math.round(W / RATIO);
+      // ★★★★★ CORRIGÉ LE 31/12 — LA CAUSE DE LA PHOTO NOIRE À L'OBTURATEUR.
+      //
+      //   ★ CE QUI EST PROUVÉ : le bouton « test brut » enregistre takePhoto()
+      //     SANS canvas, et Damien a bien la photo. Donc takePhoto() est BON.
+      //     Le défaut est donc ENTRE la photo et le canvas — dans MON code.
+      //
+      //   ★ LES DEUX DÉFAUTS RÉELS, tous les deux de ma main :
+      //     ① `ctx.fillStyle='#000'; ctx.fillRect(...)` remplissait le canvas en
+      //        NOIR avant le dessin. Si drawImage échouait, il ne restait que le
+      //        noir et le cadre par-dessus — exactement ce que Damien voyait.
+      //     ② `W = Math.max(1920, sw)` : je FORÇAIS le canvas à au moins 1920 de
+      //        large même si la vidéo est en 640×360. Sur Android, dessiner une
+      //        petite source sur une grande surface peut ne rien rendre du tout.
+      //
+      //   ★ CORRECTIF : le canvas prend la taille EXACTE de la source, sans
+      //     plancher, et on ne pré-remplit plus en noir. Si drawImage échoue,
+      //     le canvas reste TRANSPARENT — donc visible dans le diagnostic, au
+      //     lieu d'être noyé dans un faux noir rassurant.
+      const W = Math.round(sw);
+      const H = Math.round(sh);
 
       const canvas = document.createElement('canvas');
       canvas.width = W;
@@ -452,8 +469,6 @@
       const ctx = canvas.getContext('2d');
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
-      ctx.fillStyle = '#000';
-      ctx.fillRect(0, 0, W, H);
 
       const flip = !photo && video.classList.contains('mirror');
       drawCover(ctx, source, sw, sh, W, H, flip);
@@ -487,7 +502,27 @@
       // Le cadre par-dessus
       poserCadre(ctx, W, H);
 
-      const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.95));
+      // ★ Si la source est petite, on agrandit le résultat final à 1920 de large
+      //   APRÈS composition. On ne le fait plus AVANT : c'est ce qui cassait le
+      //   dessin sur Android.
+      let finale = canvas;
+      if (W < 1920) {
+        try {
+          const grand = document.createElement('canvas');
+          grand.width = 1920;
+          grand.height = Math.round(1920 / (W / H));
+          const g = grand.getContext('2d');
+          g.imageSmoothingEnabled = true;
+          g.imageSmoothingQuality = 'high';
+          g.drawImage(canvas, 0, 0, grand.width, grand.height);
+          finale = grand;
+          log('agrandi ' + W + '×' + H + ' → ' + grand.width + '×' + grand.height);
+        } catch (e) {
+          log('agrandissement impossible, on garde ' + W + '×' + H);
+        }
+      }
+
+      const blob = await new Promise((r) => finale.toBlob(r, 'image/jpeg', 0.95));
       if (!blob) throw Error('Enregistrement impossible.');
       log('fichier ' + (blob.size / 1024).toFixed(0) + ' Ko');
       dernierBlob = blob;
@@ -520,7 +555,7 @@
       // Enregistrement automatique
       telecharger();
 
-      msg('Photo ' + W + '×' + H + ' · ' + (blob.size / 1048576).toFixed(1) + ' Mo' +
+      msg('Photo ' + finale.width + '×' + finale.height + ' · ' + (blob.size / 1048576).toFixed(1) + ' Mo' +
           (canvasNoir ? ' — ATTENTION image noire' : ''));
     } catch (e) {
       msg('Erreur : ' + e.message);
