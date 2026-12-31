@@ -327,18 +327,48 @@
     return { type: 'image', data: img, w: img.naturalWidth, h: img.naturalHeight, url, noire };
   }
 
+  // ★★★★★ CORRIGÉ LE 31/12 — LE BUG QUI FAISAIT UNE PHOTO NOIRE.
+  //
+  //   ★ CE QUE FAISAIT LE CODE :
+  //       const scale = Math.max(W / sw, H / sh);
+  //       const dw = sw * scale, dh = sh * scale;
+  //       ctx.drawImage(source, x, y, dw, dh);
+  //   ★ POURQUOI C'ÉTAIT FAUX : avec un canvas au ratio du CADRE (1,50) et une
+  //     source en 16:9 (1,78), `Math.max` choisit le rapport le plus grand, donc
+  //     la LARGEUR. L'image dessinée devient alors BEAUCOUP plus haute que le
+  //     canvas (dh >> H). Centrée, elle déborde énormément en haut et en bas…
+  //     et le navigateur ne dessine rien d'exploitable : canvas vide, donc noir.
+  //
+  //   ★ LA BONNE FORMULE : on calcule le rectangle SOURCE à prélever (rognage
+  //     centré « cover »), puis on le dessine sur TOUT le canvas.
+  //     Pas d'échelle folle, pas de débordement : drawImage(source, sx, sy, sw2, sh2, 0, 0, W, H).
   function drawCover(ctx, source, sw, sh, W, H, flip) {
-    const scale = Math.max(W / sw, H / sh);
-    const dw = sw * scale, dh = sh * scale;
-    const x = (W - dw) / 2, y = (H - dh) / 2;
+    if (!sw || !sh || !W || !H) return;
+
+    const ratioSource = sw / sh;
+    const ratioCible = W / H;
+
+    let sw2, sh2, sx, sy;
+    if (ratioSource > ratioCible) {
+      // la source est plus large : on rogne à gauche et à droite
+      sh2 = sh;
+      sw2 = sh * ratioCible;
+      sx = (sw - sw2) / 2;
+      sy = 0;
+    } else {
+      // la source est plus haute : on rogne en haut et en bas
+      sw2 = sw;
+      sh2 = sw / ratioCible;
+      sx = 0;
+      sy = (sh - sh2) / 2;
+    }
+
     ctx.save();
     if (flip) {
       ctx.translate(W, 0);
       ctx.scale(-1, 1);
-      ctx.drawImage(source, -x - dw, y, dw, dh);
-    } else {
-      ctx.drawImage(source, x, y, dw, dh);
     }
+    ctx.drawImage(source, sx, sy, sw2, sh2, 0, 0, W, H);
     ctx.restore();
   }
 
