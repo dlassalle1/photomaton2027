@@ -60,6 +60,7 @@
   const trace = [];
   function log(s) {
     trace.push(s);
+    // ★ le panneau de diagnostic a été retiré de l'interface : plus d'affichage
     if (diag) diag.textContent = trace.join('\n');
   }
 
