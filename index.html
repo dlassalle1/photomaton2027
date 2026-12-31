@@ -182,6 +182,78 @@ input[type=file]{display:none}
   #main:fullscreen label.file{padding:9px 12px;font-size:13px}
 }
 
+
+/* ═══════════ ★ LE GROS BOUTON ROUGE — style appareil photo ═══════════ */
+/* Sorti du groupe .controls, dans son propre bloc en bas. Il ne ressemble
+   plus à un bouton de formulaire : c'est un déclencheur rond, avec un anneau. */
+#declencheur{
+  flex:0 0 auto;
+  display:flex;justify-content:center;align-items:center;
+  padding:10px 0 6px;
+  background:transparent;
+}
+
+#snap{
+  /* ★ le rond rouge */
+  position:relative;
+  width:84px;height:84px;
+  min-width:84px;min-height:84px;
+  border-radius:50%;
+  border:5px solid rgba(255,255,255,.92);
+  background:radial-gradient(circle at 38% 32%, #ff5b5b 0%, #e2182e 46%, #a80f20 100%);
+  box-shadow:
+    0 0 0 3px rgba(0,0,0,.55),
+    0 6px 22px rgba(226,24,46,.55),
+    inset 0 -4px 12px rgba(0,0,0,.35),
+    inset 0 4px 10px rgba(255,255,255,.35);
+  cursor:pointer;
+  padding:0;
+  transition:transform .07s ease, box-shadow .15s;
+  touch-action:manipulation;
+  -webkit-user-select:none;user-select:none;
+}
+
+/* L'anneau intérieur : la bague de l'obturateur */
+#snap::after{
+  content:"";
+  position:absolute;inset:9px;
+  border-radius:50%;
+  border:2px solid rgba(255,255,255,.42);
+  pointer-events:none;
+}
+
+/* L'appui : on écrase le bouton, comme un vrai déclencheur */
+#snap:active{
+  transform:scale(.92);
+  background:radial-gradient(circle at 38% 32%, #ff8080 0%, #c2142a 50%, #7d0a18 100%);
+  box-shadow:
+    0 0 0 3px rgba(0,0,0,.55),
+    0 2px 8px rgba(226,24,46,.45),
+    inset 0 3px 14px rgba(0,0,0,.5);
+}
+
+#snap:disabled{
+  opacity:.42;
+  cursor:default;
+  filter:grayscale(.55);
+  box-shadow:0 0 0 3px rgba(0,0,0,.4);
+}
+
+#snap:focus-visible{outline:3px solid #fff;outline-offset:5px}
+
+/* En plein écran, le bouton reste visible et centré */
+#main:fullscreen #declencheur{padding:6px 0 4px}
+#main:fullscreen #snap{width:74px;height:74px;min-width:74px;min-height:74px}
+
+/* Sur un écran très haut, un peu plus gros */
+@media (min-height:760px){ #snap{width:94px;height:94px;min-width:94px;min-height:94px} }
+
+/* Paysage serré : on garde le bouton mais plus petit, il ne doit jamais disparaître */
+@media (orientation:landscape) and (max-height:430px){
+  #snap{width:62px;height:62px;min-width:62px;min-height:62px;border-width:4px}
+  #declencheur{padding:2px 0}
+}
+
 </style>
 </head>
 <body>
@@ -197,7 +269,7 @@ input[type=file]{display:none}
   </div>
 
   <div class="controls">
-    <button class="primary" id="snap" disabled>Prendre une photo</button>
+    
     <button id="start">Activer la caméra</button>
     <button id="switch">Changer de caméra</button>
     <button id="full">Plein écran</button>
@@ -211,16 +283,22 @@ input[type=file]{display:none}
     Appuie sur « Activer la caméra » et autorise l'accès.
   </div>
 
+
+  <div id="declencheur">
+    <button id="snap" disabled aria-label="Prendre une photo" title="Prendre une photo"></button>
+  </div>
+
   <div id="resultat">
     <h2>Ta photo</h2>
     <img id="photoFinale" alt="Photo finale avec le cadre">
     <div class="actions">
       <button class="primary" id="save" disabled>Enregistrer</button>
+      <button id="partager" style="display:none">Mettre dans Photos</button>
       <button id="viewlast">Plein écran</button>
       <button id="fermer">Fermer</button>
     </div>
     <p class="aide">Si l'enregistrement ne s'est pas lancé, appuie sur « Enregistrer ».
-    Sur Android, la photo arrive dans <b>Téléchargements</b>.</p>
+    Sur Android, la photo arrive dans <b>Téléchargements</b>. Pour la mettre dans la galerie, appuie sur <b>Mettre dans Photos</b>.</p>
   </div>
 </main>
 
