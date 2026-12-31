@@ -354,18 +354,31 @@
   //     les deux coïncident parfaitement — le cadre « autour » de la photo.
   //   ★ On garde la possibilité de le faire déborder légèrement (DEBORD) pour
   //     que les décors du bord ne soient pas coupés par le rognage 16:9.
-  const DEBORD = 0.06;   // 6 % de débord de chaque côté
-
+  // ★★★★★ CORRIGÉ LE 31/12 — J'AVAIS CASSÉ LE FILIGRANE.
+  //
+  //   ★ CE QUE J'AI FAIT DE MAL : j'ai ajouté un `DEBORD = 0.06` qui agrandissait
+  //     le cadre de 12 % et le poussait hors du canvas. Résultat : les bords
+  //     étaient rognés — et « Bonne année », qui est écrit sous le 2027, a
+  //     disparu de la photo.
+  //   ★ C'était une mauvaise interprétation d'une capture d'écran : le cadre
+  //     débordait de la VIDÉO dans l'aperçu (à cause du CSS), pas du fichier final.
+  //
+  //   ★ LA RÈGLE, ET ELLE NE CHANGE PLUS : le cadre se pose EXACTEMENT sur la
+  //     surface du canvas, à son ratio natif, centré. Aucun débord, aucun
+  //     agrandissement. Tout le dessin est dans l'image, y compris « Bonne année ».
   function poserCadre(ctx, W, H) {
     const nw = overlay.naturalWidth, nh = overlay.naturalHeight;
     if (!nw || !nh) { log('cadre non chargé — ignoré'); return; }
 
-    // On dessine le cadre à la taille du canvas, très légèrement plus grand,
-    // pour que ses décors de bord ne soient jamais rognés.
-    const dw = W * (1 + DEBORD * 2);
-    const dh = H * (1 + DEBORD * 2);
-    ctx.drawImage(overlay, -W * DEBORD, -H * DEBORD, dw, dh);
-    log('cadre posé ' + Math.round(dw) + '×' + Math.round(dh) + ' sur ' + W + '×' + H);
+    const ratioCadre = nw / nh;      // 1920 / 1080 = 16:9
+    const ratioCanvas = W / H;
+
+    let dw, dh;
+    if (ratioCanvas > ratioCadre) { dh = H; dw = H * ratioCadre; }
+    else                          { dw = W; dh = W / ratioCadre; }
+
+    ctx.drawImage(overlay, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    log('cadre ' + Math.round(dw) + '×' + Math.round(dh) + ' sur canvas ' + W + '×' + H);
   }
 
   // ───────────────────────────────────────────────────────────────────────
@@ -379,30 +392,59 @@
     log('début');
 
     try {
-      // ★ ORDRE CHANGÉ : on CAPTURE d'abord, on anime ensuite.
-      //   Pourquoi : Chrome n'autorise un téléchargement silencieux que s'il est
-      //   déclenché pendant l'« activation utilisateur » du clic. Un compte à
-      //   rebours de 5 s la fait expirer → Chrome affiche une demande.
-      //   Le compte à rebours reste AU-DESSUS, mais il tourne pendant que la
-      //   capture se fait, pas avant.
-      const capturePromise = capturerSource();
+      // ★★★★★ CHEMIN DIRECT — ON ARRÊTE DE COMPOSER.
+      //
+      //   ★ CE QUI A ÉTÉ MESURÉ : photo noire sur DEUX navigateurs différents
+      //     (Chrome et Mi Navigator), avec takePhoto() ET avec le flux vidéo.
+      //     Donc le défaut n'est ni takePhoto, ni le navigateur : c'est MON code.
+      //
+      //   ★ CE QUE JE FAIS MAINTENANT : le chemin le plus court possible.
+      //     ① drawImage(video) DIRECTEMENT sur le canvas — pas d'image
+      //        intermédiaire, pas de toDataURL, pas de decode, pas de blob.
+      //     ② le cadre par-dessus, à la taille exacte.
+      //     ③ toBlob, enregistrement.
+      //   Rien d'autre. Si ça marche, on saura que la complexité était le problème.
+      //   Si ça ne marche pas, le défaut est dans le navigateur ou le canvas,
+      //   et le diagnostic le dira.
 
-      if (stream) {
+      // Le compte à rebours tourne pendant qu'on prépare, pas avant
+      const rebours = (async () => {
+        if (!stream) return;
         for (let n = 5; n >= 1; n--) {
           countEl.textContent = n;
           await new Promise((r) => setTimeout(r, 1000));
         }
+        countEl.textContent = '';
+      })();
+
+      // On attend la fin du compte à rebours AVANT de figer l'image :
+      // sinon on capture pendant que le chiffre est affiché.
+      await rebours;
+
+      let source = null;     // élément dessinable
+      let sw = 0, sh = 0;
+
+      if (photo) {
+        // Une photo importée : c'est elle la source
+        source = photo;
+        sw = photo.naturalWidth;
+        sh = photo.naturalHeight;
+        log('source = photo importée ' + sw + '×' + sh);
+      } else {
+        // ★ CAS NORMAL : la vidéo, directement. Aucune étape.
+        sw = video.videoWidth;
+        sh = video.videoHeight;
+        source = video;
+        log('source = vidéo ' + sw + '×' + sh +
+            ' · readyState=' + video.readyState +
+            ' · paused=' + video.paused);
       }
-      countEl.textContent = '';
 
-      const src = await capturePromise;
+      if (!sw || !sh) throw Error('La caméra ne fournit aucune image (' + sw + '×' + sh + ').');
 
-      // ★ DEMANDE : forcer le 16:9, comme le filigrane.
-      //   La photo est rognée au centre en 16:9 — donc le cadre la remplit
-      //   exactement, sans bande noire et sans décors coupés.
-      const W = Math.round(Math.max(1920, src.w || 1920));
+      // ★ 16:9, à la résolution de la source (plancher 1920)
+      const W = Math.round(Math.max(1920, sw));
       const H = Math.round(W / RATIO);
-      log('canvas 16:9 ' + W + '×' + H + ' (source ' + src.w + '×' + src.h + ')');
 
       const canvas = document.createElement('canvas');
       canvas.width = W;
@@ -410,17 +452,45 @@
       const ctx = canvas.getContext('2d');
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, W, H);
 
       const flip = !photo && video.classList.contains('mirror');
-      drawCover(ctx, src.data, src.w, src.h, W, H, flip);
+      drawCover(ctx, source, sw, sh, W, H, flip);
+
+      // ★ VÉRIFICATION : le canvas contient-il autre chose que du noir ?
+      //   On lit une grille de pixels APRÈS le dessin de la photo.
+      //   Si tout est noir, le dessin a échoué et on le dit.
+      let canvasNoir = true;
+      try {
+        const test = document.createElement('canvas');
+        test.width = 48; test.height = 27;
+        test.getContext('2d').drawImage(canvas, 0, 0, 48, 27);
+        const d = test.getContext('2d').getImageData(0, 0, 48, 27).data;
+        let maxi = 0;
+        for (let i = 0; i < d.length; i += 4) {
+          const v = Math.max(d[i], d[i + 1], d[i + 2]);
+          if (v > maxi) maxi = v;
+          if (maxi > 10) break;
+        }
+        canvasNoir = maxi <= 10;
+        log('canvas photo : luminosité max=' + maxi + ' · noir=' + canvasNoir);
+      } catch (e) {
+        log('test luminosité impossible : ' + e.message);
+      }
+
+      if (canvasNoir) {
+        log('★★ LE DESSIN A PRODUIT DU NOIR — le problème est AVANT le cadre');
+        msg('La capture est noire — le navigateur ne rend pas la vidéo sur le canvas.');
+      }
+
+      // Le cadre par-dessus
       poserCadre(ctx, W, H);
 
       const blob = await new Promise((r) => canvas.toBlob(r, 'image/jpeg', 0.95));
       if (!blob) throw Error('Enregistrement impossible.');
-      log('sortie ' + (blob.size / 1024).toFixed(0) + ' Ko');
+      log('fichier ' + (blob.size / 1024).toFixed(0) + ' Ko');
       dernierBlob = blob;
-
-      if (src.url && src.url.startsWith('blob:')) URL.revokeObjectURL(src.url);
 
       const url = URL.createObjectURL(blob);
       photoFinale.src = url;
@@ -431,18 +501,11 @@
       $('save').disabled = false;
       $('partager').style.display = (navigator.canShare ? 'inline-block' : 'none');
 
-      // ★★ CORRIGÉ : l'aperçu 5 s NE DOIT PAS sortir du plein écran.
-      //   ★ Cause : `resultat.scrollIntoView()` et l'affichage du bloc résultat
-      //     modifiaient la mise en page, ce qui faisait sortir Chrome du
-      //     fullscreen (le reflow casse la fullscreen element).
-      //   ★ Correctif : en plein écran, on affiche l'aperçu DANS la scène,
-      //     en superposition, et on ne touche PAS au layout.
+      // Aperçu 5 s SANS sortir du plein écran
       const enPleinEcran = !!document.fullscreenElement;
-
       if (minuteurApercu) clearTimeout(minuteurApercu);
 
       if (enPleinEcran) {
-        // On montre la photo par-dessus la vidéo, dans la scène, sans reflow
         fallback.src = url;
         fallback.style.display = 'block';
         video.style.visibility = 'hidden';
@@ -454,10 +517,11 @@
         minuteurApercu = setTimeout(() => { resultat.style.display = 'none'; }, 5000);
       }
 
-      // ★ Enregistrement AUTOMATIQUE, sans sélecteur
+      // Enregistrement automatique
       telecharger();
 
-      msg('Photo enregistrée · ' + W + '×' + H + ' · ' + (blob.size / 1048576).toFixed(1) + ' Mo');
+      msg('Photo ' + W + '×' + H + ' · ' + (blob.size / 1048576).toFixed(1) + ' Mo' +
+          (canvasNoir ? ' — ATTENTION image noire' : ''));
     } catch (e) {
       msg('Erreur : ' + e.message);
       log('ERREUR : ' + e.message);
