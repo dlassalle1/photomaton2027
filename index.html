@@ -131,13 +131,64 @@ input[type=file]{display:none}
   button,label.file{font-size:13px;padding:10px 12px}
   header{font-size:14px}
 }
+
+/* ═══════════ LE BLOC RÉSULTAT ═══════════ */
+#resultat{display:none;flex:0 0 auto;padding:14px 10px 18px;max-width:100%}
+#resultat h2{margin:0 0 10px;font-size:clamp(15px,4vw,20px);color:#ff7adb;
+  text-shadow:0 0 14px rgba(255,122,219,.45)}
+#photoFinale{
+  width:100%;max-width:min(100%,760px);max-height:46vh;
+  object-fit:contain;border-radius:10px;background:#000;
+  display:block;margin:0 auto 10px;
+  box-shadow:0 0 26px rgba(0,207,255,.28);
+}
+#photoFinale:fullscreen{max-width:none;max-height:none;width:100vw;height:100vh;border-radius:0}
+#resultat .actions{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+#resultat .aide{color:#8f9cbe;font-size:12px;margin:14px auto 6px;max-width:520px;line-height:1.45}
+#resultat b{color:#dce4ff}
+
+/* ═══════════ PLEIN ÉCRAN : les boutons RESTENT ═══════════ */
+/* ★ C'est le correctif du bug « plus de bouton en plein écran ».
+   On met le <main> entier en fullscreen, et on organise la scène + les
+   contrôles en colonne pour que tout tienne. */
+#main:fullscreen{
+  display:flex;flex-direction:column;
+  width:100vw;height:100vh;
+  max-width:none;max-height:none;
+  padding:0;margin:0;
+  background:#090a16;
+}
+#main:fullscreen .stage{
+  flex:1 1 auto;min-height:0;
+  width:100%;max-width:100%;max-height:none;
+  aspect-ratio:auto;
+  border-radius:0;margin:0;
+}
+#main:fullscreen .controls{
+  flex:0 0 auto;
+  padding:8px 6px calc(8px + env(safe-area-inset-bottom));
+  background:rgba(9,10,22,.94);
+}
+#main:fullscreen #status{
+  flex:0 0 auto;min-height:1.8em;font-size:12px;
+}
+#main:fullscreen header{display:none}
+#main:fullscreen #last{display:none}
+
+/* En paysage et plein écran : contrôles plus compacts pour ne pas manger la scène */
+@media (orientation:landscape){
+  #main:fullscreen .controls{padding:4px 6px}
+  #main:fullscreen button,
+  #main:fullscreen label.file{padding:9px 12px;font-size:13px}
+}
+
 </style>
 </head>
 <body>
 
 <header>Photomaton 2027 · Bonne année</header>
 
-<main>
+<main id="main">
   <div class="stage" id="stage">
     <video id="video" autoplay muted playsinline></video>
     <img id="fallback" class="fallback" alt="Photo choisie">
@@ -158,6 +209,18 @@ input[type=file]{display:none}
   <img id="last" alt="Dernière photo">
   <div id="status" role="status">
     Appuie sur « Activer la caméra » et autorise l'accès.
+  </div>
+
+  <div id="resultat">
+    <h2>Ta photo</h2>
+    <img id="photoFinale" alt="Photo finale avec le cadre">
+    <div class="actions">
+      <button class="primary" id="save" disabled>Enregistrer</button>
+      <button id="viewlast">Plein écran</button>
+      <button id="fermer">Fermer</button>
+    </div>
+    <p class="aide">Si l'enregistrement ne s'est pas lancé, appuie sur « Enregistrer ».
+    Sur Android, la photo arrive dans <b>Téléchargements</b>.</p>
   </div>
 </main>
 
