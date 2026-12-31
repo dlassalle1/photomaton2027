@@ -325,6 +325,59 @@ input[type=file]{display:none}
   border:0;cursor:pointer;
 }
 
+
+/* ═══════════ ★ PLEIN ÉCRAN MINIMAL : QUE L'IMAGE ET LE BOUTON ═══════════ */
+/* Demande de Damien : en plein écran, on ne garde QUE l'image et le bouton rouge.
+   Tout le reste (titre, contrôles, statut, résultat, diagnostic) disparaît. */
+#main:fullscreen header,
+#main:fullscreen .controls,
+#main:fullscreen #status,
+#main:fullscreen #resultat,
+#main:fullscreen #last,
+#main:fullscreen #diag,
+#main:fullscreen #diagtoggle
+{
+  display:none !important;
+}
+
+#main:fullscreen .stage{
+  flex:1 1 auto;min-height:0;
+  width:100vw;height:100vh;
+  max-width:none;max-height:none;
+  aspect-ratio:auto;
+  border-radius:0;margin:0;
+  background:#000;
+}
+
+/* L'aperçu remplit tout l'écran, sans déformation */
+#main:fullscreen video,
+#main:fullscreen .fallback{
+  object-fit:contain;
+}
+
+/* Le cadre néon se superpose en gardant son ratio */
+#main:fullscreen .overlay{
+  object-fit:contain;
+}
+
+/* Le bouton rouge : gros, en bas à droite, toujours atteignable au pouce */
+#main:fullscreen #snap{
+  width:90px;height:90px;min-width:90px;min-height:90px;
+  right:26px;
+  bottom:calc(26px + env(safe-area-inset-bottom));
+  border-width:5px;
+}
+
+/* Le compte à rebours reste visible, il est utile */
+#main:fullscreen .count{
+  font-size:clamp(90px,28vmin,260px);
+}
+
+/* En paysage serré, on réduit un peu le bouton pour ne pas gêner */
+@media (orientation:landscape) and (max-height:460px){
+  #main:fullscreen #snap{width:68px;height:68px;min-width:68px;min-height:68px;right:16px;bottom:16px}
+}
+
 </style>
 </head>
 <body>
@@ -347,6 +400,7 @@ input[type=file]{display:none}
     <button id="start">Activer la caméra</button>
     <button id="switch">Changer de caméra</button>
     <button id="full">Plein écran</button>
+    <button id="testbrut" title="Test decisif : enregistre la photo brute du capteur">test brut</button>
     <label class="file" for="pick">Importer une photo</label>
     <input id="pick" type="file" accept="image/*">
     <button id="viewlast" disabled>Voir la dernière</button>

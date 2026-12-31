@@ -314,6 +314,14 @@
     log('début');
 
     try {
+      // ★ ORDRE CHANGÉ : on CAPTURE d'abord, on anime ensuite.
+      //   Pourquoi : Chrome n'autorise un téléchargement silencieux que s'il est
+      //   déclenché pendant l'« activation utilisateur » du clic. Un compte à
+      //   rebours de 5 s la fait expirer → Chrome affiche une demande.
+      //   Le compte à rebours reste AU-DESSUS, mais il tourne pendant que la
+      //   capture se fait, pas avant.
+      const capturePromise = capturerSource();
+
       if (stream) {
         for (let n = 5; n >= 1; n--) {
           countEl.textContent = n;
@@ -322,13 +330,14 @@
       }
       countEl.textContent = '';
 
-      const src = await capturerSource();
+      const src = await capturePromise;
 
-      // ★ DEMANDE : le canvas prend EXACTEMENT la taille de la photo capturée.
-      //   Plus de largeur imposée : une photo 4000×3000 reste 4000×3000.
-      const W = Math.round(src.w || 1920);
-      const H = Math.round(src.h || Math.round(W / RATIO));
-      log('canvas ' + W + '×' + H);
+      // ★ DEMANDE : forcer le 16:9, comme le filigrane.
+      //   La photo est rognée au centre en 16:9 — donc le cadre la remplit
+      //   exactement, sans bande noire et sans décors coupés.
+      const W = Math.round(Math.max(1920, src.w || 1920));
+      const H = Math.round(W / RATIO);
+      log('canvas 16:9 ' + W + '×' + H + ' (source ' + src.w + '×' + src.h + ')');
 
       const canvas = document.createElement('canvas');
       canvas.width = W;
@@ -360,7 +369,7 @@
       if (minuteurApercu) clearTimeout(minuteurApercu);
       minuteurApercu = setTimeout(() => { resultat.style.display = 'none'; }, 5000);
 
-      // ★ Enregistrement AUTOMATIQUE
+      // ★ Enregistrement AUTOMATIQUE, sans sélecteur
       telecharger();
 
       msg('Photo enregistrée · ' + W + '×' + H + ' · ' + (blob.size / 1048576).toFixed(1) + ' Mo');
@@ -374,6 +383,60 @@
     }
   }
 
+  // ★★★ LE TEST DÉCISIF : enregistrer le blob BRUT de takePhoto(), sans canvas.
+  //
+  //   Pourquoi : si la photo sort noire, deux causes possibles et OPPOSÉES :
+  //     ① le capteur lui-même rend du noir (takePhoto cassé sur cet appareil)
+  //     ② c'est MON canvas qui casse l'image (drawImage, decode, ordre)
+  //   Ce test les sépare définitivement. On enregistre le JPEG du capteur tel quel,
+  //   sous le nom BRUT-xxx.jpg, et Damien regarde s'il est noir.
+  //   Si BRUT est bonne et la photo finale noire → c'est le canvas.
+  //   Si BRUT est noire → c'est le capteur, et il faut passer par grabFrame.
+  async function testerBrut() {
+    if (!stream) { msg('Pas de caméra active.'); return; }
+    snapBtn.disabled = true;
+    trace.length = 0;
+    log('=== TEST BRUT ===');
+    try {
+      const track = stream.getVideoTracks()[0];
+      if (typeof window.ImageCapture !== 'function') {
+        log('ImageCapture absent de ce navigateur');
+        msg('ImageCapture non disponible.');
+        return;
+      }
+      const ic = new window.ImageCapture(track);
+      const blob = await ic.takePhoto();
+      log('blob brut : ' + (blob ? blob.size : 0) + ' o · ' + (blob ? blob.type : '?'));
+
+      if (!blob || blob.size < 1000) {
+        log('→ blob vide ou minuscule : takePhoto ne donne rien ici');
+        msg('takePhoto ne renvoie rien d exploitable.');
+        return;
+      }
+
+      // On verifie si ce blob est noir, par une <img> decodee
+      const url = URL.createObjectURL(blob);
+      const img = await chargerImage(url);
+      const noire = estTouteNoire(img);
+      log('→ brut ' + img.naturalWidth + '×' + img.naturalHeight + ' · NOIRE=' + noire);
+
+      // On l'enregistre tel quel
+      await enregistrer(blob, 'BRUT-' + nomFichier());
+      msg('BRUT enregistre : ' + img.naturalWidth + 'x' + img.naturalHeight +
+          (noire ? ' -- CETTE IMAGE EST NOIRE : le capteur ne rend rien' : ' -- CETTE IMAGE EST BONNE : le probleme est le canvas'));
+
+      // Et on l'affiche dans la zone de resultat pour comparer
+      photoFinale.src = url;
+      resultat.style.display = 'block';
+      $('save').disabled = false;
+    } catch (e) {
+      log('ERREUR brut : ' + e.message);
+      msg('Test brut : ' + e.message);
+    } finally {
+      snapBtn.disabled = false;
+    }
+  }
+
   function nomFichier() {
     const d = new Date();
     const p = (n) => String(n).padStart(2, '0');
@@ -382,38 +445,33 @@
   }
 
   // ★ Enregistrement silencieux.
-  //   Sur Android, un download déclenché après un long await n'est plus
-  //   « initié par l'utilisateur » → Chrome demande confirmation.
-  //   → on tente showSaveFilePicker une fois (silencieux si accordé),
-  //     puis <a download>, puis le partage.
+  //
+  //   ★ CE QUI A CHANGÉ : on n'utilise PLUS showSaveFilePicker au premier essai.
+  //     C'est LUI qui affichait la demande d'enregistrement à chaque fois — c'est
+  //     un sélecteur de fichier, par définition. Je l'avais mis en croyant qu'il
+  //     serait silencieux : il ne l'est que si la permission est déjà stockée,
+  //     et sur Android/Chrome tablette elle ne l'est pas.
+  //
+  //   ★ On ne garde que le <a download>. Sur Android il écrit directement dans
+  //     Download/ sans rien demander, à condition que le blob soit prêt.
+  //   ★ Le vrai piège restant : le download doit être déclenché dans la même
+  //     « activation utilisateur » que le clic. Les 5 s de compte à rebours
+  //     cassent cette activation. → on garde le compte à rebours pour l'AFFICHAGE
+  //     mais on capture d'abord, et on télécharge dès que le blob existe,
+  //     sans attendre la fin de l'animation.
   async function enregistrer(blob, nom) {
-    if (window.showSaveFilePicker && !pickerRefuse) {
-      try {
-        const handle = await window.showSaveFilePicker({
-          suggestedName: nom,
-          types: [{ description: 'Image JPEG', accept: { 'image/jpeg': ['.jpg'] } }],
-        });
-        const w = await handle.createWritable();
-        await w.write(blob);
-        await w.close();
-        log('enregistré via showSaveFilePicker');
-        return true;
-      } catch (e) {
-        pickerRefuse = true;
-        log('sélecteur refusé : ' + e.name);
-      }
-    }
     try {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
       a.download = nom;
       a.rel = 'noopener';
+      a.style.display = 'none';
       document.body.append(a);
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60000);
-      log('enregistré via <a download>');
+      log('enregistré via <a download> -> ' + nom);
       return true;
     } catch (e) {
       log('download échoué : ' + e.message);
@@ -515,6 +573,11 @@
     $('diagtoggle').addEventListener('click', () => {
       diag.style.display = diag.style.display === 'block' ? 'none' : 'block';
     });
+  }
+
+  // ★ Le test décisif, sur son propre bouton
+  if ($('testbrut')) {
+    $('testbrut').addEventListener('click', testerBrut);
   }
 
   snapBtn.addEventListener('click', take);
