@@ -659,6 +659,75 @@
     }
   }
 
+
+  // ★★★★★ LE TEST QUI TRANCHE — CANVAS SEUL, SANS CADRE, SANS ENREGISTREMENT.
+  //
+  //   Une seule question : est-ce que drawImage(video) met vraiment les pixels
+  //   dans le canvas ? On dessine, on mesure, et on AFFICHE le canvas dans la
+  //   page. Comme ça Damien VOIT le résultat, et on lit la luminosité max.
+  //   Aucun cadre, aucun toBlob, aucun téléchargement : rien qui puisse mentir.
+  async function testerCanvasSeul() {
+    if (busy) return;
+    if (!stream && !photo) { msg('Active la caméra d abord.'); return; }
+    busy = true;
+    trace.length = 0;
+    log('=== TEST CANVAS SEUL ===');
+
+    try {
+      let src = photo || video;
+      const sw = photo ? photo.naturalWidth : video.videoWidth;
+      const sh = photo ? photo.naturalHeight : video.videoHeight;
+
+      log('source : ' + sw + '×' + sh +
+          ' · readyState=' + (photo ? 'n/a' : video.readyState) +
+          ' · videoVisible=' + (video.style.visibility || 'visible'));
+
+      if (!sw || !sh) throw Error('source vide (' + sw + 'x' + sh + ')');
+
+      const c = document.createElement('canvas');
+      c.width = sw;
+      c.height = sh;
+      const x = c.getContext('2d', { willReadFrequently: true });
+
+      // Dessin BRUT, sans calcul, sans ratio, sans flip
+      x.drawImage(src, 0, 0, sw, sh);
+
+      // Mesure
+      let maxi = 0, somme = 0;
+      try {
+        const d = x.getImageData(0, 0, sw, sh).data;
+        for (let i = 0; i < d.length; i += 4) {
+          const v = Math.max(d[i], d[i+1], d[i+2]);
+          if (v > maxi) maxi = v;
+          somme += v;
+        }
+        const moy = (somme / (d.length / 4)).toFixed(1);
+        log('canvas ' + sw + '×' + sh + ' · max=' + maxi + ' · moyenne=' + moy);
+      } catch (e) {
+        log('getImageData REFUSE (canvas taint?) : ' + e.message);
+      }
+
+      // On AFFICHE le canvas tel quel, sans cadre
+      const url = c.toDataURL('image/jpeg', 0.9);
+      photoFinale.src = url;
+      resultat.style.display = 'block';
+      $('save').disabled = true;
+      $('partager').style.display = 'none';
+
+      if (maxi > 15) {
+        msg('CANVAS OK · max=' + maxi + ' — la video EST dessinee. Le probleme est le cadre ou l encodage.');
+      } else {
+        msg('CANVAS NOIR · max=' + maxi + ' — drawImage ne dessine RIEN sur cet appareil.');
+      }
+      log(maxi > 15 ? '>>> CANVAS OK' : '>>> CANVAS NOIR');
+    } catch (e) {
+      msg('Test canvas : ' + e.message);
+      log('ERREUR : ' + e.message);
+    } finally {
+      busy = false;
+    }
+  }
+
   function nomFichier() {
     const d = new Date();
     const p = (n) => String(n).padStart(2, '0');
@@ -800,6 +869,9 @@
   // ★ Le test décisif, sur son propre bouton
   if ($('testbrut')) {
     $('testbrut').addEventListener('click', testerBrut);
+  }
+  if ($('testcanvas')) {
+    $('testcanvas').addEventListener('click', testerCanvasSeul);
   }
 
   snapBtn.addEventListener('click', take);
