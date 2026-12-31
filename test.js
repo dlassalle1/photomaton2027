@@ -538,7 +538,42 @@
         msg('La capture est noire — le navigateur ne rend pas la vidéo sur le canvas.');
       }
 
-      // Le cadre par-dessus
+      // ★★★★★ LE VIGNETTAGE — APPLIQUÉ À LA PHOTO SEULEMENT.
+      //
+      //   ★ CE QUE DAMIEN A DEMANDÉ, ET IL A RAISON :
+      //     le voile noir doit assombrir la PHOTO, pas le filigrane. Le filigrane
+      //     doit rester pur, brillant, très coloré — c'est lui qui doit ressortir.
+      //     Donc on applique le dégradé ICI : après la photo, AVANT le cadre.
+      //
+      //   ★ CE QUE J'AVAIS FAIT DE MAL : j'avais cuit le vignettage DANS l'image
+      //     du cadre. Donc il assombrissait aussi les décors. Faux.
+      //
+      //   ★ RÉGLAGE : Damien trouve que « c'est pas mal, mais un peu moins de noir
+      //     et sur moins loin dans l'image ». Donc :
+      //       - opacité max réduite : 70 % -> 55 %
+      //       - le dégradé commence plus près du bord : 45 % -> 62 %
+      const VIGNETTE_MAX = 0.55;   // opacité du noir au bord
+      const VIGNETTE_DEBUT = 0.62; // fraction du rayon où le voile commence
+
+      try {
+        const cx = W / 2, cy = H / 2;
+        // Dégradé radial en ellipse, calé sur la forme du cadre
+        const rMax = Math.sqrt(cx * cx + cy * cy);   // rayon jusqu'au coin
+        const r0 = rMax * VIGNETTE_DEBUT;            // début du voile
+        const grad = ctx.createRadialGradient(cx, cy, r0, cx, cy, rMax);
+        grad.addColorStop(0, 'rgba(0,0,0,0)');
+        grad.addColorStop(0.55, 'rgba(0,0,0,' + (VIGNETTE_MAX * 0.45).toFixed(3) + ')');
+        grad.addColorStop(1, 'rgba(0,0,0,' + VIGNETTE_MAX.toFixed(3) + ')');
+        ctx.save();
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, W, H);
+        ctx.restore();
+        log('vignettage photo : max ' + VIGNETTE_MAX + ' · début ' + VIGNETTE_DEBUT);
+      } catch (e) {
+        log('vignettage ignoré : ' + e.message);
+      }
+
+      // Le cadre par-dessus — il n'est pas assombri, il reste pur
       poserCadre(ctx, W, H);
 
       // ★ Si la source est petite, on agrandit le résultat final à 1920 de large
